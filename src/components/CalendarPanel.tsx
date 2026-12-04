@@ -3,6 +3,7 @@ import {
   Calendar,
   CalendarPlus,
   ExternalLink,
+  LogOut,
   MapPin,
   Pencil,
   RefreshCw,
@@ -18,6 +19,7 @@ export type DateRangeFilter = 'today' | 'tomorrow' | 'week';
 
 interface CalendarPanelProps {
   isAuthenticated: boolean;
+  userEmail?: string | null;
   isLoggingIn: boolean;
   authError?: {
     message: string;
@@ -26,6 +28,7 @@ interface CalendarPanelProps {
   } | null;
   onLogin: () => void;
   onRedirectLogin: () => void;
+  onLogout: () => void;
   events: CalendarEventItem[];
   loading: boolean;
   error: string | null;
@@ -84,10 +87,12 @@ function formatEventTime(
 
 export const CalendarPanel: React.FC<CalendarPanelProps> = ({
   isAuthenticated,
+  userEmail,
   isLoggingIn,
   authError,
   onLogin,
   onRedirectLogin,
+  onLogout,
   events,
   loading,
   error,
@@ -115,18 +120,20 @@ export const CalendarPanel: React.FC<CalendarPanelProps> = ({
     <section className="flex min-h-[540px] flex-col rounded-xl border border-slate-200 bg-white">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-4">
-        <div>
+        <div className="min-w-0">
           <h2 className="text-lg font-semibold text-slate-900">
             Google Calendar Schedule
           </h2>
-          <div className="mt-0.5 flex items-center gap-2 text-xs text-slate-500">
-            <span>Primary Calendar</span>
+          <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-slate-500">
+            <span className="truncate max-w-[200px]">
+              {isAuthenticated && userEmail ? userEmail : 'Primary Calendar'}
+            </span>
             <span aria-hidden="true">·</span>
             <span className="font-mono tabular-nums">{timeZone}</span>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={onRefresh}
@@ -145,6 +152,16 @@ export const CalendarPanel: React.FC<CalendarPanelProps> = ({
             <CalendarPlus className="h-3.5 w-3.5" />
             <span>New Event</span>
           </button>
+          {isAuthenticated && (
+            <button
+              type="button"
+              onClick={onLogout}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-700 whitespace-nowrap shrink-0"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span>Logout</span>
+            </button>
+          )}
         </div>
       </div>
 

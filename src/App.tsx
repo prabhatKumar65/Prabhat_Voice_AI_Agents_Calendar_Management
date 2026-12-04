@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { LogIn, LogOut } from 'lucide-react';
 import { AgentSettingsPanel } from './components/AgentSettingsPanel';
 import { BookingModal } from './components/BookingModal';
 import { CalendarPanel, type DateRangeFilter } from './components/CalendarPanel';
@@ -8,6 +9,10 @@ import { Sidebar } from './components/Sidebar';
 import { SpeakingAgentStage } from './components/SpeakingAgentStage';
 import { VoiceAgentConsole } from './components/VoiceAgentConsole';
 import { VoiceAudioEngine } from './lib/audioEngine';
+import {
+  clearGuestSessionTicket,
+  getGuestSessionTicket,
+} from './lib/guestSession';
 import {
   type AuthUser,
   clearAccessToken,
@@ -112,6 +117,9 @@ export default function App() {
   const [vadState, setVadState] = useState<VadActivityState>('idle');
   const [isMuted, setIsMuted] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [sessionNotice, setSessionNotice] = useState<string | null>(null);
+  const [sessionMaxSeconds, setSessionMaxSeconds] = useState<number | null>(null);
+  const [sessionStartedAtMs, setSessionStartedAtMs] = useState<number | null>(null);
   const [transcripts, setTranscripts] = useState<TranscriptEntry[]>([]);
   const [nlpHistory, setNlpHistory] = useState<PythonNlpAnalysis[]>([]);
 
@@ -134,6 +142,7 @@ export default function App() {
   const pendingTextQueueRef = useRef<string[]>([]);
   const isAgentSpeakingRef = useRef(false);
   const isToolRunningRef = useRef(false);
+  const sessionModeRef = useRef<'google' | 'guest' | null>(null);
 
   const getDbLevel = useCallback(() => {
     return audioEngineRef.current?.getCurrentDbLevel() ?? -60;
@@ -155,7 +164,9 @@ export default function App() {
   useEffect(() => {
     tokenRef.current = accessToken;
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ type: 'update_token', accessToken }));
+      if (accessToken && sessionModeRef.current === 'google') {
+        wsRef.current.send(JSON.stringify({ type: 'update_token', accessToken }));
+      }
     }
   }, [accessToken]);
 
@@ -301,6 +312,15 @@ export default function App() {
     setAccessToken(null);
     setNeedsAuth(true);
     setEvents([]);
+    setEventsError(null);
+    setAuthError(null);
+    setPendingConfirm(null);
+    setBookingModalOpen(false);
+    setEditingEvent(null);
+    setPrefillSlot(null);
+    if (sessionModeRef.current === 'google') {
+      void stopVoiceSession();
+    }
   };
 
   const appendTranscript = useCallback((entry: TranscriptEntry) => {
@@ -370,6 +390,7 @@ export default function App() {
     activeAgentBubbleIdRef.current = null;
     isAgentSpeakingRef.current = false;
     isToolRunningRef.current = false;
+    sessionModeRef.current = null;
 
     if (wsRef.current) {
       try {
@@ -388,19 +409,32 @@ export default function App() {
     setConnectionState('disconnected');
     setVadState('idle');
     setIsMuted(false);
+    setSessionMaxSeconds(null);
+    setSessionStartedAtMs(null);
   }, []);
 
-  const startVoiceSession = useCallback(async () => {
-    if (
-      connectionState === 'connecting' ||
-      connectionState === 'connected'
-    ) {
-      return;
-    }
+  const connectVoiceSession = useCallback(
+    async (isGuestRetry: boolean) => {
+      setVoiceError(null);
+      setSessionNotice(null);
+      setSessionMaxSeconds(null);
+      setSessionStartedAtMs(null);
+      setConnectionState('connecting');
+      setIsMuted(false);
 
-    setVoiceError(null);
-    setConnectionState('connecting');
-    setIsMuted(false);
+      let guestToken: string | null = null;
+      if (!tokenRef.current) {
+        try {
+          guestToken = await getGuestSessionTicket(isGuestRetry);
+        } catch (err: any) {
+          setConnectionState('error');
+          setVoiceError(
+            err?.message ||
+              'Unable to verify guest voice session. Sign in with Google or try again shortly.'
+          );
+          return;
+        }
+      }
 
     const engine = new VoiceAudioEngine(
       {
@@ -467,6 +501,7 @@ export default function App() {
         JSON.stringify({
           type: 'init',
           accessToken: tokenRef.current,
+          guestToken,
           timeZone: calendarTimeZone,
           language,
           voiceName,
@@ -483,12 +518,20 @@ export default function App() {
 
         if (msg.type === 'ready') {
           isSessionReadyRef.current = true;
+          const mode = msg.mode === 'google' ? 'google' : 'guest';
+          sessionModeRef.current = mode;
+          const maxSec = Number(msg.maxDurationSeconds) || (mode === 'google' ? 1800 : 600);
+          setSessionMaxSeconds(maxSec);
+          setSessionStartedAtMs(Date.now());
           setConnectionState('connected');
           setVadState('listening');
           appendTranscript({
             id: `sys-${Date.now()}`,
             role: 'system',
-            text: 'Voice session connected. Speak in Hindi, Bhojpuri, Tamil, Marathi, Telugu, or English.',
+            text:
+              mode === 'google'
+                ? `Voice session connected with Google Calendar sync (${Math.round(maxSec / 60)}-min limit). Speak in Hindi, Bhojpuri, Tamil, Marathi, Telugu, or English.`
+                : `Guest demo connected (${Math.round(maxSec / 60)}-min limit · Google Calendar not logged in — click "Sign in with Google" to enable live booking).`,
             timestamp: nowTimeLabel(),
           });
 
@@ -635,7 +678,53 @@ export default function App() {
           return;
         }
 
+        if (msg.type === 'auth_expired') {
+          clearAccessToken();
+          setAccessToken(null);
+          setNeedsAuth(true);
+          setVoiceError(
+            msg.message || 'Your Google Calendar session expired. Please sign in again.'
+          );
+          return;
+        }
+
+        if (msg.type === 'session_limit_reached') {
+          const reason = msg.reason || 'Voice session duration limit reached.';
+          appendTranscript({
+            id: `sys-limit-${Date.now()}`,
+            role: 'system',
+            text: reason,
+            timestamp: nowTimeLabel(),
+          });
+          setSessionNotice(reason);
+          void stopVoiceSession();
+          return;
+        }
+
         if (msg.type === 'error') {
+          if (msg.code === 'auth_required') {
+            clearGuestSessionTicket();
+            if (!tokenRef.current && !isGuestRetry) {
+              if (wsRef.current === ws) {
+                wsRef.current = null;
+              }
+              try {
+                ws.close();
+              } catch {
+                // Ignore close error during stale-ticket refresh
+              }
+              if (audioEngineRef.current === engine) {
+                audioEngineRef.current = null;
+                void engine.stop().then(() => {
+                  void connectVoiceSession(true);
+                });
+              } else {
+                void connectVoiceSession(true);
+              }
+              return;
+            }
+          }
+
           setVoiceError(msg.message || 'Voice AI session encountered an error.');
           if (audioEngineRef.current) {
             void audioEngineRef.current.stop();
@@ -655,8 +744,10 @@ export default function App() {
     };
 
     ws.onerror = () => {
-      setVoiceError('WebSocket connection to voice pipeline failed.');
-      void stopVoiceSession();
+      if (wsRef.current === ws) {
+        setVoiceError('WebSocket connection to voice pipeline failed.');
+        void stopVoiceSession();
+      }
     };
 
     ws.onclose = () => {
@@ -665,7 +756,6 @@ export default function App() {
       }
     };
   }, [
-    connectionState,
     vadSensitivity,
     bargeInEnabled,
     noiseGateEnabled,
@@ -680,18 +770,39 @@ export default function App() {
     stopVoiceSession,
   ]);
 
+  const startVoiceSession = useCallback(async () => {
+    if (
+      connectionState === 'connecting' ||
+      connectionState === 'connected'
+    ) {
+      return;
+    }
+    await connectVoiceSession(false);
+  }, [connectionState, connectVoiceSession]);
+
   useEffect(() => {
     return () => {
       void stopVoiceSession();
     };
   }, [stopVoiceSession]);
 
-  const handleRestartSession = async () => {
+  const handleRestartSession = useCallback(async () => {
     await stopVoiceSession();
     setTimeout(() => {
-      void startVoiceSession();
+      void connectVoiceSession(false);
     }, 120);
-  };
+  }, [stopVoiceSession, connectVoiceSession]);
+
+  useEffect(() => {
+    if (
+      accessToken &&
+      !needsAuth &&
+      connectionState === 'connected' &&
+      sessionModeRef.current === 'guest'
+    ) {
+      void handleRestartSession();
+    }
+  }, [accessToken, needsAuth, connectionState, handleRestartSession]);
 
   const handleToggleMute = () => {
     const next = !isMuted;
@@ -881,14 +992,41 @@ export default function App() {
 
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Top Enterprise Header */}
-        <header className="flex h-16 items-center justify-between gap-8 border-b border-slate-200 bg-white px-6">
+        <header className="flex h-16 items-center justify-between gap-4 border-b border-slate-200 bg-white px-6">
           <span className="truncate text-sm font-medium text-slate-600">
             {viewBreadcrumb}
           </span>
-          <div className="flex items-center gap-4 shrink-0">
-            <span className="hidden sm:inline text-xs text-slate-500 whitespace-nowrap">
-              {needsAuth ? 'Calendar disconnected' : 'Google Calendar synced'}
-            </span>
+          <div className="flex items-center gap-3 shrink-0">
+            {!needsAuth && Boolean(accessToken) ? (
+              <>
+                <span className="hidden md:inline text-xs text-slate-500 whitespace-nowrap">
+                  {user?.email ? `Google Calendar synced · ${user.email}` : 'Google Calendar synced'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleLogout()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-700 whitespace-nowrap shrink-0"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  <span>Logout</span>
+                </button>
+              </>
+            ) : (
+              <>
+                <span className="hidden sm:inline text-xs text-slate-500 whitespace-nowrap">
+                  Calendar disconnected
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleLogin()}
+                  disabled={isLoggingIn}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
+                >
+                  <LogIn className="h-3.5 w-3.5 text-blue-700" />
+                  <span>{isLoggingIn ? 'Signing in...' : 'Sign in with Google'}</span>
+                </button>
+              </>
+            )}
           </div>
         </header>
 
@@ -902,6 +1040,10 @@ export default function App() {
                 connectionState={connectionState}
                 vadState={vadState}
                 isMuted={isMuted}
+                isAuthenticated={!needsAuth && Boolean(accessToken)}
+                sessionMaxSeconds={sessionMaxSeconds}
+                sessionStartedAtMs={sessionStartedAtMs}
+                sessionNotice={sessionNotice}
                 language={language}
                 inputAnalyser={audioEngineRef.current?.getInputAnalyser() ?? null}
                 outputAnalyser={
@@ -943,10 +1085,12 @@ export default function App() {
                 <div className="xl:col-span-5 flex flex-col">
                   <CalendarPanel
                     isAuthenticated={!needsAuth && Boolean(accessToken)}
+                    userEmail={user?.email}
                     isLoggingIn={isLoggingIn}
                     authError={authError}
                     onLogin={handleLogin}
                     onRedirectLogin={handleRedirectLogin}
+                    onLogout={() => void handleLogout()}
                     events={events}
                     loading={eventsLoading}
                     error={eventsError}

@@ -17,16 +17,18 @@ const SENSITIVITY_THRESHOLDS: Record<
   VadSensitivity,
   { rms: number; hangoverMs: number; bargeInRms: number; bargeInFrames: number }
 > = {
-  high: { rms: 0.007, hangoverMs: 360, bargeInRms: 0.022, bargeInFrames: 2 },
-  balanced: { rms: 0.012, hangoverMs: 420, bargeInRms: 0.028, bargeInFrames: 2 },
-  low: { rms: 0.024, hangoverMs: 520, bargeInRms: 0.045, bargeInFrames: 3 },
+  high: { rms: 0.004, hangoverMs: 300, bargeInRms: 0.015, bargeInFrames: 2 },
+  balanced: { rms: 0.007, hangoverMs: 360, bargeInRms: 0.02, bargeInFrames: 2 },
+  low: { rms: 0.015, hangoverMs: 460, bargeInRms: 0.032, bargeInFrames: 3 },
 };
 
-// Snappy 45ms lead-in absorbs WebSocket jitter without delaying response start
-const PLAYBACK_JITTER_BUFFER_SEC = 0.045;
-const OUTPUT_IDLE_DEBOUNCE_MS = 160;
-// Brief 180ms startup skip avoids initial mic hardware click without missing early speech
-const MIC_WARMUP_MS = 180;
+// Snappy 35ms lead-in absorbs WebSocket jitter without delaying response start
+const PLAYBACK_JITTER_BUFFER_SEC = 0.035;
+const OUTPUT_IDLE_DEBOUNCE_MS = 140;
+// Brief 120ms startup skip avoids initial mic hardware click without missing early speech
+const MIC_WARMUP_MS = 120;
+// Emit 700ms of clean digital silence after speech ends in noise-gate mode so server VAD endpoints promptly
+const NOISE_GATE_SILENCE_TAIL_MS = 700;
 
 const WORKLET_CODE = `
 class PcmCaptureProcessor extends AudioWorkletProcessor {
@@ -109,7 +111,9 @@ export class VoiceAudioEngine {
   private currentDbLevel = -60;
   private consecutiveBargeInFrames = 0;
   private preRollQueue: string[] = [];
-  private readonly maxPreRollFrames = 8;
+  private readonly maxPreRollFrames = 10;
+  private noiseGateSilenceUntilMs = 0;
+  private readonly silentFrameBase64 = float32ToBase64Pcm16(new Float32Array(512));
 
   // Gentle ~60Hz high-pass filter preserves full human vocal clarity while stripping DC rumble
   private hpPrevIn = 0;
@@ -165,13 +169,20 @@ export class VoiceAudioEngine {
       },
     });
 
-    this.inputCtx = new AudioContext({ sampleRate: 16000 });
-    this.outputCtx = new AudioContext({ sampleRate: 24000 });
+    this.inputCtx = new AudioContext({
+      sampleRate: 16000,
+      latencyHint: 'interactive',
+    });
+    this.outputCtx = new AudioContext({
+      sampleRate: 24000,
+      latencyHint: 'interactive',
+    });
     await this.inputCtx.resume();
     await this.outputCtx.resume();
 
     this.startedAtMs = performance.now();
-    this.noiseFloorRms = 0.004;
+    this.noiseFloorRms = 0.003;
+    this.noiseGateSilenceUntilMs = 0;
     this.hpPrevIn = 0;
     this.hpPrevOut = 0;
     this.consecutiveBargeInFrames = 0;
@@ -292,6 +303,9 @@ export class VoiceAudioEngine {
         }
       } else {
         this.consecutiveBargeInFrames = 0;
+        if (this.isSpeechActive) {
+          this.isSpeechActive = false;
+        }
       }
     } else {
       this.consecutiveBargeInFrames = 0;
@@ -301,9 +315,13 @@ export class VoiceAudioEngine {
         this.isSpeechActive = true;
         this.lastSpeechTime = now;
       } else {
-        this.noiseFloorRms = this.noiseFloorRms * 0.96 + Math.min(rms, 0.025) * 0.04;
+        this.noiseFloorRms = Math.min(
+          0.012,
+          this.noiseFloorRms * 0.96 + Math.min(rms, 0.015) * 0.04
+        );
         if (this.isSpeechActive && now - this.lastSpeechTime > config.hangoverMs) {
           this.isSpeechActive = false;
+          this.noiseGateSilenceUntilMs = now + NOISE_GATE_SILENCE_TAIL_MS;
         }
       }
 
@@ -316,11 +334,15 @@ export class VoiceAudioEngine {
 
     if (this.options.noiseGateEnabled) {
       if (this.isSpeechActive || this.consecutiveBargeInFrames > 0) {
+        this.noiseGateSilenceUntilMs = now + NOISE_GATE_SILENCE_TAIL_MS;
         while (this.preRollQueue.length > 0) {
           const pre = this.preRollQueue.shift()!;
           this.callbacks.onAudioChunk(pre);
         }
         this.callbacks.onAudioChunk(base64);
+      } else if (now <= this.noiseGateSilenceUntilMs) {
+        // Send digital silence tail so Gemini Live's server-side VAD detects end-of-turn immediately
+        this.callbacks.onAudioChunk(this.silentFrameBase64);
       } else {
         this.preRollQueue.push(base64);
         if (this.preRollQueue.length > this.maxPreRollFrames) {

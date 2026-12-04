@@ -21,6 +21,10 @@ interface SpeakingAgentStageProps {
   connectionState: AgentConnectionState;
   vadState: VadActivityState;
   isMuted: boolean;
+  isAuthenticated: boolean;
+  sessionMaxSeconds: number | null;
+  sessionStartedAtMs: number | null;
+  sessionNotice: string | null;
   language: LanguageCode;
   inputAnalyser: AnalyserNode | null;
   outputAnalyser: AnalyserNode | null;
@@ -34,11 +38,22 @@ interface SpeakingAgentStageProps {
 
 const BAR_COUNT = 11;
 
+function formatMmSs(totalSeconds: number): string {
+  const clamped = Math.max(0, Math.floor(totalSeconds));
+  const mins = Math.floor(clamped / 60);
+  const secs = clamped % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
 export const SpeakingAgentStage: React.FC<SpeakingAgentStageProps> = ({
   customAvatar,
   connectionState,
   vadState,
   isMuted,
+  isAuthenticated,
+  sessionMaxSeconds,
+  sessionStartedAtMs,
+  sessionNotice,
   language,
   inputAnalyser,
   outputAnalyser,
@@ -50,6 +65,7 @@ export const SpeakingAgentStage: React.FC<SpeakingAgentStageProps> = ({
   onOpenAvatarSettings,
 }) => {
   const [imgFailed, setImgFailed] = useState(false);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const portraitWrapRef = useRef<HTMLDivElement | null>(null);
   const outerRingRef = useRef<HTMLDivElement | null>(null);
   const innerRingRef = useRef<HTMLDivElement | null>(null);
@@ -62,6 +78,19 @@ export const SpeakingAgentStage: React.FC<SpeakingAgentStageProps> = ({
   useEffect(() => {
     setImgFailed(false);
   }, [customAvatar]);
+
+  useEffect(() => {
+    if (connectionState !== 'connected' || !sessionStartedAtMs) {
+      setElapsedSeconds(0);
+      return;
+    }
+    const updateElapsed = () => {
+      setElapsedSeconds(Math.max(0, Math.floor((Date.now() - sessionStartedAtMs) / 1000)));
+    };
+    updateElapsed();
+    const timer = setInterval(updateElapsed, 1000);
+    return () => clearInterval(timer);
+  }, [connectionState, sessionStartedAtMs]);
 
   useEffect(() => {
     const prefersReducedMotion =
@@ -317,6 +346,12 @@ export const SpeakingAgentStage: React.FC<SpeakingAgentStageProps> = ({
         <span>{activeLang.nativeLabel}</span>
         <span aria-hidden="true">·</span>
         <span>All Indian Languages</span>
+        <span aria-hidden="true">·</span>
+        <span className="font-mono tabular-nums">
+          {connectionState === 'connected' && sessionMaxSeconds
+            ? `${formatMmSs(elapsedSeconds)} / ${formatMmSs(sessionMaxSeconds)}`
+            : `Max ${isAuthenticated ? '30 min' : '10 min'}`}
+        </span>
       </div>
 
       {/* Live Spoken Caption */}
@@ -324,6 +359,16 @@ export const SpeakingAgentStage: React.FC<SpeakingAgentStageProps> = ({
         <p className="mt-2.5 max-w-2xl text-sm leading-relaxed text-slate-700">
           “{latestAgentCaption}”
         </p>
+      )}
+
+      {/* Session Expiry Notice */}
+      {sessionNotice && connectionState !== 'connected' && (
+        <div
+          role="status"
+          className="mt-3 max-w-xl rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-800"
+        >
+          {sessionNotice}
+        </div>
       )}
 
       {/* Centered Primary Voice Session Controls */}

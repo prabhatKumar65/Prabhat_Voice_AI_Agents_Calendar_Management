@@ -184,7 +184,10 @@ class MultilingualNlpEngine:
             best_intent = "general_scheduling"
             confidence = 0.55
 
-        tz = ZoneInfo(time_zone) if time_zone else ZoneInfo("Asia/Kolkata")
+        try:
+            tz = ZoneInfo(time_zone) if time_zone else ZoneInfo("Asia/Kolkata")
+        except Exception:
+            tz = ZoneInfo("Asia/Kolkata")
         now_local = datetime.now(tz)
 
         resolved_date = None
@@ -278,11 +281,17 @@ class MultilingualNlpEngine:
         max_suggestions: int = 5,
     ) -> dict[str, Any]:
         t0 = time.perf_counter()
-        tz = ZoneInfo(time_zone) if time_zone else ZoneInfo("Asia/Kolkata")
+        try:
+            tz = ZoneInfo(time_zone) if time_zone else ZoneInfo("Asia/Kolkata")
+        except Exception:
+            tz = ZoneInfo("Asia/Kolkata")
         now_local = datetime.now(tz)
 
         if target_date:
-            base_day = datetime.strptime(target_date[:10], "%Y-%m-%d").replace(tzinfo=tz)
+            try:
+                base_day = datetime.strptime(target_date[:10], "%Y-%m-%d").replace(tzinfo=tz)
+            except ValueError:
+                base_day = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
         else:
             base_day = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
 

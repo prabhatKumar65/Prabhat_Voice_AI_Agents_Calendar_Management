@@ -7,6 +7,10 @@ import {
   RefreshCw,
   Terminal,
 } from 'lucide-react';
+import {
+  clearGuestSessionTicket,
+  getGuestSessionTicket,
+} from '../lib/guestSession';
 import type {
   LanguageCode,
   PythonEngineStatus,
@@ -78,10 +82,41 @@ export const PythonPipelinePanel: React.FC<PythonPipelinePanelProps> = ({
   const [slotsLoading, setSlotsLoading] = useState(false);
   const [slotsError, setSlotsError] = useState<string | null>(null);
 
+  const buildAuthHeaders = useCallback(
+    async (withJson = false, forceRefreshGuest = false): Promise<Record<string, string>> => {
+      const headers: Record<string, string> = {};
+      if (withJson) {
+        headers['Content-Type'] = 'application/json';
+      }
+      if (accessToken) {
+        headers.Authorization = `Bearer ${accessToken}`;
+      } else {
+        const guestToken = await getGuestSessionTicket(forceRefreshGuest);
+        headers['X-Guest-Token'] = guestToken;
+      }
+      return headers;
+    },
+    [accessToken]
+  );
+
+  const fetchWithAuth = useCallback(
+    async (url: string, init: RequestInit = {}, withJson = false): Promise<Response> => {
+      const headers = await buildAuthHeaders(withJson, false);
+      let res = await fetch(url, { ...init, headers });
+      if (res.status === 401 && !accessToken) {
+        clearGuestSessionTicket();
+        const refreshedHeaders = await buildAuthHeaders(withJson, true);
+        res = await fetch(url, { ...init, headers: refreshedHeaders });
+      }
+      return res;
+    },
+    [accessToken, buildAuthHeaders]
+  );
+
   const refreshStatus = useCallback(async () => {
     setStatusLoading(true);
     try {
-      const res = await fetch('/api/python/status');
+      const res = await fetchWithAuth('/api/python/status', {}, false);
       if (res.ok) {
         const data = (await res.json()) as PythonEngineStatus;
         setStatus(data);
@@ -91,7 +126,7 @@ export const PythonPipelinePanel: React.FC<PythonPipelinePanelProps> = ({
     } finally {
       setStatusLoading(false);
     }
-  }, []);
+  }, [fetchWithAuth]);
 
   useEffect(() => {
     void refreshStatus();
@@ -104,15 +139,18 @@ export const PythonPipelinePanel: React.FC<PythonPipelinePanelProps> = ({
     setAnalyzing(true);
     setAnalyzeError(null);
     try {
-      const res = await fetch('/api/python/analyze', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          text: targetText,
-          languageHint: overrideLang ?? language,
-          timeZone,
-        }),
-      });
+      const res = await fetchWithAuth(
+        '/api/python/analyze',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            text: targetText,
+            languageHint: overrideLang ?? language,
+            timeZone,
+          }),
+        },
+        true
+      );
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
         throw new Error(body?.error || 'Python NLP analysis failed.');
@@ -132,21 +170,18 @@ export const PythonPipelinePanel: React.FC<PythonPipelinePanelProps> = ({
     setSlotsLoading(true);
     setSlotsError(null);
     try {
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-      };
-      if (accessToken) {
-        headers.Authorization = `Bearer ${accessToken}`;
-      }
-      const res = await fetch('/api/python/suggest-slots', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          targetDate: slotDate,
-          durationMinutes: slotDuration,
-          timeZone,
-        }),
-      });
+      const res = await fetchWithAuth(
+        '/api/python/suggest-slots',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            targetDate: slotDate,
+            durationMinutes: slotDuration,
+            timeZone,
+          }),
+        },
+        true
+      );
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
         throw new Error(body?.error || 'Slot optimization failed.');
@@ -192,16 +227,14 @@ export const PythonPipelinePanel: React.FC<PythonPipelinePanelProps> = ({
               {status?.pythonVersion ? `Python ${status.pythonVersion}` : 'Checking...'}
             </div>
             <div className="mt-0.5 text-xs text-slate-500">
-              {status?.status === 'ready'
-                ? `Active · PID ${status.pid ?? '—'}`
-                : 'Connecting'}
+              {status?.status === 'ready' ? 'Active · Isolated IPC' : 'Connecting'}
             </div>
           </div>
 
           <div className="border-r border-slate-200 pr-4 last:border-r-0">
             <div className="text-xs text-slate-500">Utterances Analyzed</div>
             <div className="mt-1 font-mono text-base font-semibold text-slate-900 tabular-nums">
-              {status?.totalUtterancesAnalyzed ?? 0}
+              {recentAnalyses.length}
             </div>
             <div className="mt-0.5 text-xs text-slate-500">
               Session inference count
@@ -211,7 +244,9 @@ export const PythonPipelinePanel: React.FC<PythonPipelinePanelProps> = ({
           <div className="border-r border-slate-200 pr-4 last:border-r-0">
             <div className="text-xs text-slate-500">Avg Python Latency</div>
             <div className="mt-1 font-mono text-base font-semibold text-slate-900 tabular-nums">
-              {status ? `${status.averageLatencyMs.toFixed(2)} ms` : '0.00 ms'}
+              {recentAnalyses.length > 0
+                ? `${(recentAnalyses.reduce((acc, item) => acc + item.latencyMs, 0) / recentAnalyses.length).toFixed(2)} ms`
+                : '0.00 ms'}
             </div>
             <div className="mt-0.5 text-xs text-slate-500">
               Zero-overhead IPC worker

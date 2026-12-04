@@ -155,7 +155,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             Google Calendar Sync
           </h2>
           <div className="mt-2.5">
-            {needsAuth || !user ? (
+            {needsAuth ? (
               <div className="space-y-2.5">
                 <GoogleSignInButton
                   onClick={onLogin}
@@ -196,23 +196,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </p>
               </div>
             ) : (
-              <div className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3">
-                <div className="min-w-0 flex-1">
+              <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+                <div className="min-w-0">
                   <div className="truncate text-xs font-semibold text-slate-900">
-                    {user.displayName || 'Connected Account'}
+                    {user?.displayName || 'Connected Account'}
                   </div>
                   <div className="truncate text-[11px] text-slate-500">
-                    {user.email || 'Primary calendar synced'}
+                    {user?.email || 'Primary calendar synced'}
                   </div>
                 </div>
                 <button
                   type="button"
                   onClick={onLogout}
-                  title="Sign out"
-                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900"
-                  aria-label="Sign out"
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-700"
+                  aria-label="Logout Google Calendar"
                 >
                   <LogOut className="h-3.5 w-3.5" />
+                  <span>Logout Google Account</span>
                 </button>
               </div>
             )}

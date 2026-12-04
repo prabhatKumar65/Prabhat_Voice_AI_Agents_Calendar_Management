@@ -281,7 +281,7 @@ export const AgentSettingsPanel: React.FC<AgentSettingsPanelProps> = ({
                   Client VAD noise gate
                 </span>
                 <span className="mt-0.5 block text-slate-500">
-                  Stream PCM only on detected speech with 320 ms pre-roll
+                  Gate idle room noise with 320 ms pre-roll and clean silence tail
                 </span>
               </span>
             </label>
