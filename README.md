@@ -112,3 +112,16 @@ NODE_ENV=production npm start
 ---
 
 **Author:** Prabhat Kumar — Indian AI Developer
+---
+
+**Author:** Prabhat Kumar — Indian AI Developer
+
+### Copyright & Usage
+
+Copyright © 2026 Prabhat Kumar. All rights reserved.
+
+This project, including its original documentation, architecture, and implementation, is the intellectual work of Prabhat Kumar.
+
+The public repository is intended for portfolio, educational viewing, and demonstration purposes only.
+
+No permission is granted to reproduce, redistribute, modify, or commercially use the original project materials without prior written permission from the author.
