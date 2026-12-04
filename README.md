@@ -125,3 +125,6 @@ This project, including its original documentation, architecture, and implementa
 The public repository is intended for portfolio, educational viewing, and demonstration purposes only.
 
 No permission is granted to reproduce, redistribute, modify, or commercially use the original project materials without prior written permission from the author.
+## Application Preview
+
+![Prabhat Personal AI Agent](screenshots/agents-ui.webp)
